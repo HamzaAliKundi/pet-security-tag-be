@@ -4,6 +4,8 @@ import { env } from '../../config/env';
 import Subscription from '../../models/Subscription';
 import Payment from '../../models/Payment';
 import User from '../../models/User';
+import PetTagOrder from '../../models/PetTagOrder';
+import { finalizeOrderPayment } from '../user/order';
 import {
   sendSubscriptionNotificationEmail,
   sendSubscriptionPaymentFailedRetryEmail,
@@ -121,6 +123,18 @@ export const handleStripeWebhook = async (req: Request, res: Response): Promise<
         console.log('✨ Processing customer.subscription.created...');
         await handleSubscriptionCreated(event.data.object as Stripe.Subscription);
         console.log('✅ customer.subscription.created processed successfully');
+        break;
+
+      case 'payment_intent.succeeded':
+        console.log('🔄 Processing payment_intent.succeeded...');
+        await handlePaymentIntentSucceeded(event.data.object as Stripe.PaymentIntent);
+        console.log('✅ payment_intent.succeeded processed successfully');
+        break;
+
+      case 'payment_intent.payment_failed':
+        console.log('⚠️  Processing payment_intent.payment_failed...');
+        await handlePaymentIntentFailed(event.data.object as Stripe.PaymentIntent);
+        console.log('✅ payment_intent.payment_failed processed successfully');
         break;
 
       default:
@@ -571,6 +585,59 @@ async function handleSubscriptionCreated(stripeSubscription: Stripe.Subscription
     console.log(`Stripe subscription created: ${stripeSubscription.id}`);
   } catch (error) {
     console.error('Error handling customer.subscription.created:', error);
+  }
+}
+
+/**
+ * Server-side fallback for one-time PetTagOrder payments (card, Apple Pay, PayPal).
+ *
+ * The frontend normally confirms the order itself right after payment. But for
+ * redirect-based methods like PayPal, the customer's browser can get stranded on
+ * PayPal's own post-approval pages and never make it back to call that confirm step -
+ * leaving a real, paid PaymentIntent with no matching order update ("Incomplete" in
+ * Stripe, order stuck as unpaid in our DB). This event fires once Stripe itself has the
+ * payment, independent of whether the browser ever came back, so it finalizes the order
+ * either way. finalizeOrderPayment() is a no-op if the frontend already got there first.
+ */
+async function handlePaymentIntentSucceeded(paymentIntent: Stripe.PaymentIntent): Promise<void> {
+  try {
+    const order = await PetTagOrder.findOne({ paymentIntentId: paymentIntent.id });
+    if (!order) {
+      // Not a one-time tag order (e.g. belongs to a subscription invoice) - nothing to do here.
+      return;
+    }
+
+    if (order.status === 'paid') {
+      console.log(`[payment_intent.succeeded] Order ${order._id} already finalized, skipping.`);
+      return;
+    }
+
+    const result = await finalizeOrderPayment(order);
+    console.log(`[payment_intent.succeeded] Order ${order._id} finalized via webhook fallback (isNewUser=${result.isNewUser}).`);
+  } catch (error) {
+    console.error('Error handling payment_intent.succeeded for order:', error);
+    throw error;
+  }
+}
+
+/**
+ * Marks a PetTagOrder's payment as failed when Stripe reports the PaymentIntent failed
+ * (e.g. the customer abandoned/declined on PayPal's side). Leaves an already-paid order
+ * untouched - a late failure event for an intent that separately succeeded should not
+ * undo a finalized order.
+ */
+async function handlePaymentIntentFailed(paymentIntent: Stripe.PaymentIntent): Promise<void> {
+  try {
+    const order = await PetTagOrder.findOne({ paymentIntentId: paymentIntent.id });
+    if (!order || order.status === 'paid') {
+      return;
+    }
+
+    order.paymentStatus = 'failed';
+    await order.save();
+    console.log(`[payment_intent.payment_failed] Order ${order._id} marked payment failed.`);
+  } catch (error) {
+    console.error('Error handling payment_intent.payment_failed for order:', error);
   }
 }
 

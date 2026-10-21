@@ -384,6 +384,177 @@ const splitName = (name: string): { firstName: string; lastName: string } => {
   return { firstName, lastName };
 };
 
+/**
+ * Marks a PetTagOrder paid and creates the account/pet records for it.
+ *
+ * Shared by the frontend's own confirm-payment call AND the payment_intent.succeeded
+ * webhook fallback (for redirect-based methods like PayPal, where the browser can get
+ * stranded on PayPal's own pages and never call the frontend confirm step at all).
+ * Guarded against running twice for the same order - whichever path gets there first wins.
+ */
+export const finalizeOrderPayment = async (
+  order: InstanceType<typeof PetTagOrder>,
+  referralCodeFromQuery?: string
+): Promise<{ alreadyProcessed: boolean; isNewUser: boolean; user: any; pets: any[] }> => {
+  const wasAlreadyPaid = order.status === 'paid';
+
+  if (!wasAlreadyPaid) {
+    order.status = 'paid';
+    order.paymentStatus = 'succeeded';
+    await order.save();
+  }
+
+  // Check if user already exists
+  let user = await User.findOne({ email: order.email.toLowerCase() });
+  let isNewUser = false;
+
+  if (wasAlreadyPaid) {
+    const existingPets = await Pet.find({ userPetTagOrderId: order._id });
+    return { alreadyProcessed: true, isNewUser: false, user, pets: existingPets };
+  }
+
+  let generatedPassword = '';
+
+  if (!user) {
+    // Create new user account
+    isNewUser = true;
+    generatedPassword = generateRandomPassword();
+    const salt = await bcrypt.genSalt(env.SALT_ROUNDS);
+    const hashedPassword = await bcrypt.hash(generatedPassword, salt);
+
+    const { firstName, lastName } = splitName(order.name);
+
+    // Generate unique referral code for new user
+    let userReferralCode = generateReferralCode();
+    let isUniqueCode = false;
+    while (!isUniqueCode) {
+      const existingCode = await User.findOne({ referralCode: userReferralCode });
+      if (!existingCode) {
+        isUniqueCode = true;
+      } else {
+        userReferralCode = generateReferralCode();
+      }
+    }
+
+    let referredByUserId = null;
+    if (referralCodeFromQuery) {
+      const referrer = await User.findOne({ referralCode: referralCodeFromQuery });
+      if (referrer && referrer._id) {
+        referredByUserId = referrer._id;
+      }
+    }
+
+    user = await User.create({
+      email: order.email.toLowerCase(),
+      password: hashedPassword,
+      firstName,
+      lastName,
+      isEmailVerified: true, // Auto-verify the account
+      role: 'user',
+      status: 'active',
+      referralCode: userReferralCode,
+      loyaltyPoints: referredByUserId ? 100 : 0, // New user gets 100 points if referred
+      referredBy: referredByUserId
+    });
+
+    // Award points to referrer and create referral record
+    if (referredByUserId) {
+      try {
+        const referrer = await User.findById(referredByUserId);
+        if (referrer) {
+          // Award 100 points to referrer
+          referrer.loyaltyPoints = (referrer.loyaltyPoints || 0) + 100;
+          await referrer.save();
+
+          // Check for reward redemptions after awarding points
+          await checkAndCreateRewardRedemption(referrer._id.toString());
+
+          // Create referral record
+          await Referral.create({
+            referrerId: referrer._id,
+            referredUserId: user._id,
+            pointsAwarded: 100,
+            referralCodeUsed: referralCodeFromQuery
+          });
+        }
+      } catch (referralError) {
+        console.error('Error processing referral:', referralError);
+        // Don't fail order if referral processing fails
+      }
+    }
+
+    // Send credentials email (non-blocking)
+    try {
+      await sendCredentialsEmail(user.email, {
+        customerName: user.firstName || 'Valued Customer',
+        email: user.email,
+        password: generatedPassword,
+        loginUrl: `${env.FRONTEND_URL}`
+      });
+    } catch (emailError) {
+      console.error('Failed to send credentials email:', emailError);
+      // Don't fail the order if email fails
+    }
+  }
+
+  // Create pet records based on quantity - use petNames array if available
+  // NOTE: QR codes are NOT assigned at this point - they will be assigned when the user scans the tag
+  const createdPets = [];
+
+  try {
+    // Use petNames array if available, otherwise fallback to auto-generated names
+    const petNamesToUse = (order.petNames && order.petNames.length > 0)
+      ? order.petNames
+      : (order.quantity > 1 ? Array(order.quantity).fill(null).map((_: unknown, i: number) => `${order.petName} #${i + 1}`) : [order.petName]);
+
+    for (let i = 0; i < order.quantity; i++) {
+      // Create pet record for each tag
+      const pet = await Pet.create({
+        userId: user._id,
+        userPetTagOrderId: order._id,
+        orderType: 'PetTagOrder',
+        petName: petNamesToUse[i] || (order.quantity > 1 ? `${order.petName} #${i + 1}` : order.petName),
+        hideName: false,
+        age: undefined,
+        breed: '',
+        medication: '',
+        allergies: '',
+        notes: ''
+      });
+
+      // QR codes will be assigned when the user scans the tag and pays for subscription
+      // This allows admin to send any physical tag without worrying about matching QR codes
+
+      createdPets.push(pet);
+    }
+
+    // Send order confirmation email (non-blocking)
+    try {
+      const petNamesForEmail = (order.petNames && order.petNames.length > 0)
+        ? order.petNames
+        : [order.petName];
+
+      await sendOrderConfirmationEmail(user.email, {
+        customerName: user.firstName || 'Valued Customer',
+        orderNumber: order.paymentIntentId || order._id.toString(),
+        petName: order.petName, // Keep for backward compatibility
+        petNames: petNamesForEmail, // Array of pet names
+        quantity: order.quantity,
+        orderDate: new Date().toLocaleDateString('en-GB'),
+        totalAmount: order.totalCostEuro || 0
+      });
+    } catch (emailError) {
+      console.error('Failed to send order confirmation email:', emailError);
+      // Don't fail the order if email fails
+    }
+  } catch (petError) {
+    console.error('Error creating pet records:', petError);
+    // Payment is still confirmed even if pet record creation failed.
+  }
+
+  return { alreadyProcessed: false, isNewUser, user, pets: createdPets };
+};
+
 export const confirmPayment = asyncHandler(async (req: Request, res: Response): Promise<void> => {
   const { orderId } = req.params;
   const { paymentIntentId } = req.body;
@@ -409,235 +580,50 @@ export const confirmPayment = asyncHandler(async (req: Request, res: Response): 
   try {
     // Confirm payment with Stripe
     const isPaymentSuccessful = await confirmPaymentIntent(paymentIntentId);
-    
+
     if (isPaymentSuccessful) {
-      // Update order status
-      order.status = 'paid';
-      order.paymentStatus = 'succeeded';
-      await order.save();
+      const referralCodeFromQuery = req.query.referralCode as string;
+      const { isNewUser, user, pets } = await finalizeOrderPayment(order, referralCodeFromQuery);
 
-      // Check if user already exists
-      let user = await User.findOne({ email: order.email.toLowerCase() });
-      let isNewUser = false;
-      let generatedPassword = '';
-
-      if (!user) {
-        // Create new user account
-        isNewUser = true;
-        generatedPassword = generateRandomPassword();
-        const salt = await bcrypt.genSalt(env.SALT_ROUNDS);
-        const hashedPassword = await bcrypt.hash(generatedPassword, salt);
-        
-        const { firstName, lastName } = splitName(order.name);
-        
-        // Generate unique referral code for new user
-        let userReferralCode = generateReferralCode();
-        let isUniqueCode = false;
-        while (!isUniqueCode) {
-          const existingCode = await User.findOne({ referralCode: userReferralCode });
-          if (!existingCode) {
-            isUniqueCode = true;
-          } else {
-            userReferralCode = generateReferralCode();
-          }
-        }
-
-        // Get referral code from query params if provided
-        const referralCodeFromQuery = req.query.referralCode as string;
-        let referredByUserId = null;
-        if (referralCodeFromQuery) {
-          const referrer = await User.findOne({ referralCode: referralCodeFromQuery });
-          if (referrer && referrer._id) {
-            referredByUserId = referrer._id;
-          }
-        }
-        
-        user = await User.create({
-          email: order.email.toLowerCase(),
-          password: hashedPassword,
-          firstName,
-          lastName,
-          isEmailVerified: true, // Auto-verify the account
-          role: 'user',
-          status: 'active',
-          referralCode: userReferralCode,
-          loyaltyPoints: referredByUserId ? 100 : 0, // New user gets 100 points if referred
-          referredBy: referredByUserId
-        });
-
-        // Award points to referrer and create referral record
-        if (referredByUserId) {
-          try {
-            const referrer = await User.findById(referredByUserId);
-            if (referrer) {
-              // Award 100 points to referrer
-              referrer.loyaltyPoints = (referrer.loyaltyPoints || 0) + 100;
-              await referrer.save();
-
-              // Check for reward redemptions after awarding points
-              await checkAndCreateRewardRedemption(referrer._id.toString());
-
-              // Create referral record
-              await Referral.create({
-                referrerId: referrer._id,
-                referredUserId: user._id,
-                pointsAwarded: 100,
-                referralCodeUsed: referralCodeFromQuery
-              });
-            }
-          } catch (referralError) {
-            console.error('Error processing referral:', referralError);
-            // Don't fail order if referral processing fails
-          }
-        }
-
-        // Send credentials email (non-blocking)
-        try {
-          await sendCredentialsEmail(user.email, {
-            customerName: user.firstName || 'Valued Customer',
-            email: user.email,
-            password: generatedPassword,
-            loginUrl: `${env.FRONTEND_URL}`
-          });
-        } catch (emailError) {
-          console.error('Failed to send credentials email:', emailError);
-          // Don't fail the order if email fails
-        }
-      }
-
-      // Create pet records based on quantity - use petNames array if available
-      // NOTE: QR codes are NOT assigned at this point - they will be assigned when the user scans the tag
-      const createdPets = [];
-      
-      try {
-        // Use petNames array if available, otherwise fallback to auto-generated names
-        const petNamesToUse = (order.petNames && order.petNames.length > 0) 
-          ? order.petNames 
-          : (order.quantity > 1 ? Array(order.quantity).fill(null).map((_, i) => `${order.petName} #${i + 1}`) : [order.petName]);
-        
-        for (let i = 0; i < order.quantity; i++) {
-          // Create pet record for each tag
-          const pet = await Pet.create({
-            userId: user._id,
-            userPetTagOrderId: order._id,
-            orderType: 'PetTagOrder',
-            petName: petNamesToUse[i] || (order.quantity > 1 ? `${order.petName} #${i + 1}` : order.petName),
-            hideName: false,
-            age: undefined,
-            breed: '',
-            medication: '',
-            allergies: '',
-            notes: ''
-          });
-
-          // QR codes will be assigned when the user scans the tag and pays for subscription
-          // This allows admin to send any physical tag without worrying about matching QR codes
-          
-          createdPets.push(pet);
-        }
-
-        // Send order confirmation email (non-blocking)
-        try {
-          const petNamesForEmail = (order.petNames && order.petNames.length > 0) 
-            ? order.petNames 
-            : [order.petName];
-          
-          await sendOrderConfirmationEmail(user.email, {
-            customerName: user.firstName || 'Valued Customer',
-            orderNumber: order.paymentIntentId || order._id.toString(),
-            petName: order.petName, // Keep for backward compatibility
-            petNames: petNamesForEmail, // Array of pet names
-            quantity: order.quantity,
-            orderDate: new Date().toLocaleDateString('en-GB'),
-            totalAmount: order.totalCostEuro || 0
-          });
-        } catch (emailError) {
-          console.error('Failed to send order confirmation email:', emailError);
-          // Don't fail the order if email fails
-        }
-
-        res.status(200).json({
-          message: 'Payment confirmed successfully and account created. QR codes will be assigned when you scan your tags and activate subscriptions.',
-          status: 200,
-          isNewUser,
-          order: {
-            _id: order._id,
-            email: order.email,
-            name: order.name,
-            petName: order.petName,
-            quantity: order.quantity,
-            subscriptionType: order.subscriptionType,
-            status: order.status,
-            tagColor: order.tagColor,
-            tagColors: order.tagColors, // Include tagColors array
-            totalCostEuro: order.totalCostEuro,
-            phone: order.phone,
-            shippingAddress: order.shippingAddress,
-            paymentIntentId: order.paymentIntentId,
-            createdAt: order.createdAt,
-            updatedAt: order.updatedAt
-          },
-          user: {
-            _id: user._id,
-            email: user.email,
-            firstName: user.firstName,
-            lastName: user.lastName,
-            isEmailVerified: user.isEmailVerified
-          },
-          pets: createdPets.map(pet => ({
-            _id: pet._id,
-            petName: pet.petName,
-            hideName: pet.hideName,
-            age: pet.age,
-            breed: pet.breed,
-            medication: pet.medication,
-            allergies: pet.allergies,
-            notes: pet.notes
-          }))
-        });
-      } catch (petError) {
-        console.error('Error creating pet records:', petError);
-        
-        // Still return success for payment, but log pet creation error
-        res.status(200).json({
-          message: 'Payment confirmed successfully but failed to create pet records',
-          status: 200,
-          isNewUser,
-          order: {
-            _id: order._id,
-            email: order.email,
-            name: order.name,
-            petName: order.petName,
-            quantity: order.quantity,
-            subscriptionType: order.subscriptionType,
-            status: order.status,
-            tagColor: order.tagColor,
-            totalCostEuro: order.totalCostEuro,
-            phone: order.phone,
-            shippingAddress: order.shippingAddress,
-            paymentIntentId: order.paymentIntentId,
-            createdAt: order.createdAt,
-            updatedAt: order.updatedAt
-          },
-          user: {
-            _id: user._id,
-            email: user.email,
-            firstName: user.firstName,
-            lastName: user.lastName,
-            isEmailVerified: user.isEmailVerified
-          },
-          pets: createdPets.map(pet => ({
-            _id: pet._id,
-            petName: pet.petName,
-            hideName: pet.hideName,
-            age: pet.age,
-            breed: pet.breed,
-            medication: pet.medication,
-            allergies: pet.allergies,
-            notes: pet.notes
-          }))
-        });
-      }
+      res.status(200).json({
+        message: 'Payment confirmed successfully and account created. QR codes will be assigned when you scan your tags and activate subscriptions.',
+        status: 200,
+        isNewUser,
+        order: {
+          _id: order._id,
+          email: order.email,
+          name: order.name,
+          petName: order.petName,
+          quantity: order.quantity,
+          subscriptionType: order.subscriptionType,
+          status: order.status,
+          tagColor: order.tagColor,
+          tagColors: order.tagColors, // Include tagColors array
+          totalCostEuro: order.totalCostEuro,
+          phone: order.phone,
+          shippingAddress: order.shippingAddress,
+          paymentIntentId: order.paymentIntentId,
+          createdAt: order.createdAt,
+          updatedAt: order.updatedAt
+        },
+        user: {
+          _id: user._id,
+          email: user.email,
+          firstName: user.firstName,
+          lastName: user.lastName,
+          isEmailVerified: user.isEmailVerified
+        },
+        pets: pets.map((pet: any) => ({
+          _id: pet._id,
+          petName: pet.petName,
+          hideName: pet.hideName,
+          age: pet.age,
+          breed: pet.breed,
+          medication: pet.medication,
+          allergies: pet.allergies,
+          notes: pet.notes
+        }))
+      });
     } else {
       // Payment failed
       res.status(400).json({

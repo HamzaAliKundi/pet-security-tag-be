@@ -9,6 +9,8 @@ const env_1 = require("../../config/env");
 const Subscription_1 = __importDefault(require("../../models/Subscription"));
 const Payment_1 = __importDefault(require("../../models/Payment"));
 const User_1 = __importDefault(require("../../models/User"));
+const PetTagOrder_1 = __importDefault(require("../../models/PetTagOrder"));
+const order_1 = require("../user/order");
 const emailService_1 = require("../../utils/emailService");
 const stripe = new stripe_1.default(env_1.env.STRIPE_SECRET_KEY, {
     apiVersion: '2025-08-27.basil',
@@ -106,6 +108,16 @@ const handleStripeWebhook = async (req, res) => {
                 console.log('✨ Processing customer.subscription.created...');
                 await handleSubscriptionCreated(event.data.object);
                 console.log('✅ customer.subscription.created processed successfully');
+                break;
+            case 'payment_intent.succeeded':
+                console.log('🔄 Processing payment_intent.succeeded...');
+                await handlePaymentIntentSucceeded(event.data.object);
+                console.log('✅ payment_intent.succeeded processed successfully');
+                break;
+            case 'payment_intent.payment_failed':
+                console.log('⚠️  Processing payment_intent.payment_failed...');
+                await handlePaymentIntentFailed(event.data.object);
+                console.log('✅ payment_intent.payment_failed processed successfully');
                 break;
             default:
                 console.log(`ℹ️  Unhandled event type: ${event.type}`);
@@ -529,5 +541,55 @@ async function handleSubscriptionCreated(stripeSubscription) {
     }
     catch (error) {
         console.error('Error handling customer.subscription.created:', error);
+    }
+}
+/**
+ * Server-side fallback for one-time PetTagOrder payments (card, Apple Pay, PayPal).
+ *
+ * The frontend normally confirms the order itself right after payment. But for
+ * redirect-based methods like PayPal, the customer's browser can get stranded on
+ * PayPal's own post-approval pages and never make it back to call that confirm step -
+ * leaving a real, paid PaymentIntent with no matching order update ("Incomplete" in
+ * Stripe, order stuck as unpaid in our DB). This event fires once Stripe itself has the
+ * payment, independent of whether the browser ever came back, so it finalizes the order
+ * either way. finalizeOrderPayment() is a no-op if the frontend already got there first.
+ */
+async function handlePaymentIntentSucceeded(paymentIntent) {
+    try {
+        const order = await PetTagOrder_1.default.findOne({ paymentIntentId: paymentIntent.id });
+        if (!order) {
+            // Not a one-time tag order (e.g. belongs to a subscription invoice) - nothing to do here.
+            return;
+        }
+        if (order.status === 'paid') {
+            console.log(`[payment_intent.succeeded] Order ${order._id} already finalized, skipping.`);
+            return;
+        }
+        const result = await (0, order_1.finalizeOrderPayment)(order);
+        console.log(`[payment_intent.succeeded] Order ${order._id} finalized via webhook fallback (isNewUser=${result.isNewUser}).`);
+    }
+    catch (error) {
+        console.error('Error handling payment_intent.succeeded for order:', error);
+        throw error;
+    }
+}
+/**
+ * Marks a PetTagOrder's payment as failed when Stripe reports the PaymentIntent failed
+ * (e.g. the customer abandoned/declined on PayPal's side). Leaves an already-paid order
+ * untouched - a late failure event for an intent that separately succeeded should not
+ * undo a finalized order.
+ */
+async function handlePaymentIntentFailed(paymentIntent) {
+    try {
+        const order = await PetTagOrder_1.default.findOne({ paymentIntentId: paymentIntent.id });
+        if (!order || order.status === 'paid') {
+            return;
+        }
+        order.paymentStatus = 'failed';
+        await order.save();
+        console.log(`[payment_intent.payment_failed] Order ${order._id} marked payment failed.`);
+    }
+    catch (error) {
+        console.error('Error handling payment_intent.payment_failed for order:', error);
     }
 }
