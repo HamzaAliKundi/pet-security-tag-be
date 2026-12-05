@@ -5,6 +5,7 @@ import PetTagOrder from '../../models/PetTagOrder';
 import Subscription from '../../models/Subscription';
 import Payment from '../../models/Payment';
 import User from '../../models/User';
+import { currencySymbolForCountry, currencySymbolForCurrency } from '../../utils/currency';
 
 // Get all payments with search, filtering, and pagination
 export const getPayments = asyncHandler(async (req: Request, res: Response): Promise<void> => {
@@ -159,7 +160,7 @@ export const getPayments = asyncHandler(async (req: Request, res: Response): Pro
             `PAY-${payment._id.toString().slice(-6).toUpperCase()}`,
           customer: user ? `${user.firstName} ${user.lastName}` : 'Unknown Customer',
           date: new Date(payment.createdAt).toLocaleDateString('en-GB'),
-          amount: `€${(payment.amount || 0).toFixed(2)}`,
+          amount: `${currencySymbolForCurrency(payment.currency)}${(payment.amount || 0).toFixed(2)}`,
           status: payment.status === 'succeeded' ? 'Paid' : 'Failed',
           method: 'Card',
           petName:
@@ -194,7 +195,7 @@ export const getPayments = asyncHandler(async (req: Request, res: Response): Pro
           invoice: payment.paymentIntentId || payment.stripeSubscriptionId || `SUB-${payment._id.toString().slice(-6).toUpperCase()}`,
           customer: user ? `${user.firstName} ${user.lastName}` : 'Unknown Customer',
           date: new Date(payment.createdAt).toLocaleDateString('en-GB'),
-          amount: `€${(payment.amountPaid || 0).toFixed(2)}`,
+          amount: `${currencySymbolForCurrency(payment.currency)}${(payment.amountPaid || 0).toFixed(2)}`,
           status: payment.status === 'active' ? 'Paid' : 
                   payment.status === 'cancelled' ? 'Refunded' : 'Failed',
           method: 'Card',
@@ -222,7 +223,7 @@ export const getPayments = asyncHandler(async (req: Request, res: Response): Pro
           invoice: payment.paymentIntentId || `INV-${payment._id.toString().slice(-6).toUpperCase()}`,
           customer: user ? `${user.firstName} ${user.lastName}` : 'Unknown Customer',
           date: new Date(payment.createdAt).toLocaleDateString('en-GB'),
-          amount: `€${(payment.totalCostEuro || 0).toFixed(2)}`,
+          amount: `${currencySymbolForCountry(payment.country)}${(payment.totalCostEuro || 0).toFixed(2)}`,
           status: payment.paymentStatus === 'succeeded' ? 'Paid' : 
                   payment.paymentStatus === 'pending' ? 'Pending' : 
                   payment.paymentStatus === 'failed' ? 'Failed' : 'Refunded',
@@ -249,7 +250,7 @@ export const getPayments = asyncHandler(async (req: Request, res: Response): Pro
           invoice: payment.paymentIntentId || `INV-${payment._id.toString().slice(-6).toUpperCase()}`,
           customer: payment.name || 'No Name',
           date: new Date(payment.createdAt).toLocaleDateString('en-GB'),
-          amount: `€${(payment.totalCostEuro || 0).toFixed(2)}`,
+          amount: `${currencySymbolForCountry(payment.shippingAddress?.country)}${(payment.totalCostEuro || 0).toFixed(2)}`,
           status: 'Paid', 
           method: 'Card',
           petName: payment.petName || 'Unknown Pet',
@@ -342,7 +343,7 @@ export const getPaymentById = asyncHandler(async (req: Request, res: Response): 
         invoice: subscriptionPayment.paymentIntentId || subscriptionPayment.stripeSubscriptionId || `SUB-${subscriptionPayment._id.toString().slice(-6).toUpperCase()}`,
         customer: user ? `${user.firstName} ${user.lastName}` : 'Unknown Customer',
         date: new Date(subscriptionPayment.createdAt).toLocaleDateString('en-GB'),
-        amount: `€${(subscriptionPayment.amountPaid || 0).toFixed(2)}`,
+        amount: `${currencySymbolForCurrency(subscriptionPayment.currency)}${(subscriptionPayment.amountPaid || 0).toFixed(2)}`,
         status: subscriptionPayment.status === 'active' ? 'Paid' : 
                 subscriptionPayment.status === 'cancelled' ? 'Refunded' : 'Failed',
         method: 'Card',
@@ -370,7 +371,7 @@ export const getPaymentById = asyncHandler(async (req: Request, res: Response): 
         invoice: payment.paymentIntentId || `INV-${payment._id.toString().slice(-6).toUpperCase()}`,
         customer: user ? `${user.firstName} ${user.lastName}` : 'Unknown Customer',
         date: new Date(payment.createdAt).toLocaleDateString('en-GB'),
-        amount: `€${(payment.totalCostEuro || 0).toFixed(2)}`,
+        amount: `${currencySymbolForCountry(payment.country)}${(payment.totalCostEuro || 0).toFixed(2)}`,
         status: payment.paymentStatus === 'succeeded' ? 'Paid' : 
                 payment.paymentStatus === 'pending' ? 'Pending' : 
                 payment.paymentStatus === 'failed' ? 'Failed' : 'Refunded',
@@ -398,7 +399,7 @@ export const getPaymentById = asyncHandler(async (req: Request, res: Response): 
         invoice: petPayment.paymentIntentId || `INV-${petPayment._id.toString().slice(-6).toUpperCase()}`,
         customer: petPayment.name || 'No Name',
         date: new Date(petPayment.createdAt).toLocaleDateString('en-GB'),
-        amount: `€${(petPayment.totalCostEuro || 0).toFixed(2)}`,
+        amount: `${currencySymbolForCountry(petPayment.shippingAddress?.country)}${(petPayment.totalCostEuro || 0).toFixed(2)}`,
         status: 'Paid', // PetTagOrder orders are considered paid
         method: 'Card',
         petName: petPayment.petName || 'Unknown Pet',

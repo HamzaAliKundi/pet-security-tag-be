@@ -12,6 +12,17 @@ export interface ISubscription extends Document {
   amountPaid: number;
   currency: string;
   autoRenew: boolean;
+  /**
+   * True for a "pay nothing" subscription: the customer told us they can't afford it,
+   * so they get the same full access without being charged.
+   *
+   * This is deliberately an explicit flag rather than just `amountPaid === 0`. Older
+   * data contains £0 rows that were duplicates/artefacts and must NOT grant access,
+   * so access is decided by this flag or a real payment — never by the amount alone.
+   * It also keeps free users out of revenue reporting, which still filters on
+   * `amountPaid > 0`.
+   */
+  isFree?: boolean;
   /** Set when renewal payment fails after retries; used for dashboard copy only */
   endedDueToPaymentFailure?: boolean;
   createdAt: Date;
@@ -69,6 +80,10 @@ const SubscriptionSchema: Schema = new Schema({
   autoRenew: {
     type: Boolean,
     default: true
+  },
+  isFree: {
+    type: Boolean,
+    default: false
   },
   endedDueToPaymentFailure: {
     type: Boolean,

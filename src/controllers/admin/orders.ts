@@ -4,31 +4,8 @@ import UserPetTagOrder from '../../models/UserPetTagOrder';
 import User from '../../models/User';
 import PetTagOrder from '../../models/PetTagOrder'; // Added import for PetTagOrder
 import { sendOrderProcessingEmail, sendOrderShippedEmail, sendOrderCancelledEmail } from '../../utils/emailService';
+import { currencySymbolForCountry } from '../../utils/currency';
 
-// Helper function to get currency symbol based on country
-const getCurrencySymbol = (country: string | undefined | null): string => {
-  if (!country) return '£'; // Default to GBP
-  
-  const countryLower = country.toLowerCase().trim();
-  
-  // USA variations
-  if (countryLower === 'united states' || countryLower === 'usa' || countryLower === 'us') {
-    return '$';
-  }
-  
-  // Canada variations
-  if (countryLower === 'canada' || countryLower === 'ca') {
-    return '$';
-  }
-  
-  // UK variations (default to GBP)
-  if (countryLower === 'united kingdom' || countryLower === 'uk' || countryLower === 'gb') {
-    return '£';
-  }
-  
-  // Default to GBP for all other countries (Europe, etc.)
-  return '£';
-};
 
 // PetTagOrder only started storing its own paymentStatus recently. For orders
 // created before that, derive it from the fulfillment `status` instead: paid
@@ -197,7 +174,7 @@ export const getOrders = asyncHandler(async (req: Request, res: Response): Promi
       if (order.userId) {
         // UserPetTagOrder
         const user = order.userId as any;
-        const currencySymbol = getCurrencySymbol(order.country);
+        const currencySymbol = currencySymbolForCountry(order.country);
                  return {
            id: order._id,
            orderId: order.paymentIntentId || `ORD-${order._id.toString().slice(-6).toUpperCase()}`,
@@ -229,7 +206,7 @@ export const getOrders = asyncHandler(async (req: Request, res: Response): Promi
          };
       } else {
         // PetTagOrder
-        const currencySymbol = getCurrencySymbol(order.shippingAddress?.country);
+        const currencySymbol = currencySymbolForCountry(order.shippingAddress?.country);
                  return {
            id: order._id,
            orderId: order.paymentIntentId || `ORD-${order._id.toString().slice(-6).toUpperCase()}`,
@@ -318,7 +295,7 @@ export const getOrderById = asyncHandler(async (req: Request, res: Response): Pr
     if (orderType === 'UserPetTagOrder') {
       // UserPetTagOrder
       const user = order.userId as any;
-      const currencySymbol = getCurrencySymbol(order.country);
+      const currencySymbol = currencySymbolForCountry(order.country);
       transformedOrder = {
         id: order._id,
         orderId: order.paymentIntentId || `ORD-${order._id.toString().slice(-6).toUpperCase()}`,
@@ -351,7 +328,7 @@ export const getOrderById = asyncHandler(async (req: Request, res: Response): Pr
     } else {
       // PetTagOrder
       const petOrder = order as any;
-      const currencySymbol = getCurrencySymbol(petOrder.shippingAddress?.country);
+      const currencySymbol = currencySymbolForCountry(petOrder.shippingAddress?.country);
       transformedOrder = {
         id: petOrder._id,
         orderId: petOrder.paymentIntentId || `ORD-${petOrder._id.toString().slice(-6).toUpperCase()}`,
@@ -519,7 +496,7 @@ export const updateOrderStatus = asyncHandler(async (req: Request, res: Response
     let transformedOrder: any;
     if (orderType === 'UserPetTagOrder') {
       const user = updatedOrder.userId as any;
-      const currencySymbol = getCurrencySymbol(updatedOrder.country);
+      const currencySymbol = currencySymbolForCountry(updatedOrder.country);
       transformedOrder = {
         id: updatedOrder._id,
         orderId: (updatedOrder as any).orderId || updatedOrder.paymentIntentId || `ORD-${updatedOrder._id.toString().slice(-6).toUpperCase()}`,
@@ -549,7 +526,7 @@ export const updateOrderStatus = asyncHandler(async (req: Request, res: Response
         updatedAt: updatedOrder.updatedAt
       };
     } else {
-      const currencySymbol = getCurrencySymbol(updatedOrder.shippingAddress?.country);
+      const currencySymbol = currencySymbolForCountry(updatedOrder.shippingAddress?.country);
       transformedOrder = {
         id: updatedOrder._id,
         orderId: (updatedOrder as any).orderId || updatedOrder.paymentIntentId || `ORD-${updatedOrder._id.toString().slice(-6).toUpperCase()}`,

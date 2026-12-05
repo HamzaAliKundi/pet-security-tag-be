@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import asyncHandler from 'express-async-handler';
 import Subscription from '../../models/Subscription';
+import { minimumCustomAmountFor } from '../../utils/subscriptionAccess';
 import Payment from '../../models/Payment';
 import QRCode from '../../models/QRCode';
 import User from '../../models/User';
@@ -348,22 +349,30 @@ export const upgradeSubscription = asyncHandler(async (req: Request, res: Respon
       return;
     }
 
-    // Check if it's already the same type
-    if (subscription.type === newType) {
-      res.status(400).json({
-        message: 'Subscription is already of this type',
-        error: 'No upgrade needed'
-      });
-      return;
-    }
+    // A free (pay-what-you-can) subscriber starting to pay is not really an "upgrade"
+    // between paid tiers, so neither check below applies to them. Free rows are stored
+    // as type 'lifetime' purely so existing endDate checks keep working — they are not
+    // a purchased lifetime plan, and the customer must be able to move to any plan.
+    const isFreeSubscription = Boolean((subscription as any).isFree);
 
-    // Check if trying to downgrade from lifetime
-    if (subscription.type === 'lifetime') {
-      res.status(400).json({
-        message: 'Cannot downgrade from lifetime subscription',
-        error: 'Invalid operation'
-      });
-      return;
+    if (!isFreeSubscription) {
+      // Check if it's already the same type
+      if (subscription.type === newType) {
+        res.status(400).json({
+          message: 'Subscription is already of this type',
+          error: 'No upgrade needed'
+        });
+        return;
+      }
+
+      // Check if trying to downgrade from lifetime
+      if (subscription.type === 'lifetime') {
+        res.status(400).json({
+          message: 'Cannot downgrade from lifetime subscription',
+          error: 'Invalid operation'
+        });
+        return;
+      }
     }
 
     // Use price from frontend (IP-based) or fallback to default pricing
@@ -372,7 +381,8 @@ export const upgradeSubscription = asyncHandler(async (req: Request, res: Respon
 
     if (amount && currency) {
       // Validate amount is reasonable (prevent manipulation)
-      const minAmount = 0.01;
+      // Same floor as the pay-what-you-can flow: paying nothing is its own path.
+      const minAmount = minimumCustomAmountFor(currency);
       const maxAmount = 1000;
       if (amount < minAmount || amount > maxAmount) {
         res.status(400).json({
@@ -558,6 +568,13 @@ export const confirmSubscriptionPayment = asyncHandler(async (req: Request, res:
     subscription.endDate = endDate;
     subscription.paymentIntentId = paymentIntentId;
     subscription.amountPaid = amountPaid;
+
+    // Someone who started on the free plan and has now actually paid is no longer a free
+    // subscriber. Clearing this keeps the dashboard from still calling it a Free Plan, and
+    // lets their payment count towards revenue like any other.
+    if (amountPaid > 0) {
+      (subscription as any).isFree = false;
+    }
     subscription.currency = finalCurrency;
     subscription.autoRenew = autoRenewStatus;
     subscription.endedDueToPaymentFailure = false;

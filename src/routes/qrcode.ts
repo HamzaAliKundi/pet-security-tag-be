@@ -11,6 +11,7 @@ import {
   verifyQRCodeWithSubscription,
   autoVerifyQRCode,
   confirmSubscriptionPayment,
+  activateQRCodeFree,
   getPetProfileByQR,
   checkQRAvailability
 } from '../controllers/qrcode/qrScanning';
@@ -45,6 +46,9 @@ router.post('/verify-subscription', authMiddleware, verifyQRCodeWithSubscription
 
 // Confirm subscription payment
 router.post('/confirm-subscription', authMiddleware, confirmSubscriptionPayment);
+
+// Activate a tag without paying (pay-what-you-can free option)
+router.post('/activate-free', authMiddleware, activateQRCodeFree);
 
 // Note: Admin QR code management routes have been moved to /admin/qr-codes/* 
 // in the admin routes file to follow the existing admin pattern
