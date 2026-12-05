@@ -3,10 +3,11 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.getPetProfileByQR = exports.confirmSubscriptionPayment = exports.verifyQRCodeWithSubscription = exports.autoVerifyQRCode = exports.getQRVerificationDetails = exports.scanQRCode = exports.checkQRAvailability = void 0;
+exports.activateQRCodeFree = exports.getPetProfileByQR = exports.confirmSubscriptionPayment = exports.verifyQRCodeWithSubscription = exports.autoVerifyQRCode = exports.getQRVerificationDetails = exports.scanQRCode = exports.checkQRAvailability = void 0;
 const express_async_handler_1 = __importDefault(require("express-async-handler"));
 const QRCode_1 = __importDefault(require("../../models/QRCode"));
 const Subscription_1 = __importDefault(require("../../models/Subscription"));
+const subscriptionAccess_1 = require("../../utils/subscriptionAccess");
 const Pet_1 = __importDefault(require("../../models/Pet"));
 const User_1 = __importDefault(require("../../models/User"));
 const stripeService_1 = require("../../utils/stripeService");
@@ -81,12 +82,7 @@ exports.scanQRCode = (0, express_async_handler_1.default)(async (req, res) => {
             });
             // If not found by qrCodeId, check by userId (since one subscription covers all tags)
             if (!activeSubscription && qrCode.assignedUserId) {
-                activeSubscription = await Subscription_1.default.findOne({
-                    userId: qrCode.assignedUserId,
-                    status: 'active',
-                    endDate: { $gt: new Date() },
-                    amountPaid: { $gt: 0 } // Only use subscriptions with actual payment
-                });
+                activeSubscription = await (0, subscriptionAccess_1.findActiveAccessSubscription)(qrCode.assignedUserId);
             }
             if (activeSubscription) {
                 let petId = null;
@@ -197,12 +193,7 @@ exports.getQRVerificationDetails = (0, express_async_handler_1.default)(async (r
             const userIdToCheck = ((_c = (_b = qrCode.assignedUserId) === null || _b === void 0 ? void 0 : _b._id) === null || _c === void 0 ? void 0 : _c.toString()) || (currentUserId === null || currentUserId === void 0 ? void 0 : currentUserId.toString());
             let activeSubscription = null;
             if (userIdToCheck) {
-                activeSubscription = await Subscription_1.default.findOne({
-                    userId: userIdToCheck,
-                    status: 'active',
-                    endDate: { $gt: new Date() },
-                    amountPaid: { $gt: 0 }
-                });
+                activeSubscription = await (0, subscriptionAccess_1.findActiveAccessSubscription)(userIdToCheck);
             }
             res.status(200).json({
                 message: 'QR code already verified',
@@ -229,12 +220,7 @@ exports.getQRVerificationDetails = (0, express_async_handler_1.default)(async (r
         const userIdToCheck = ((_f = qrCode.assignedUserId) === null || _f === void 0 ? void 0 : _f.toString()) || (currentUserId === null || currentUserId === void 0 ? void 0 : currentUserId.toString());
         if (userIdToCheck) {
             // Check if user has active subscription
-            existingSubscription = await Subscription_1.default.findOne({
-                userId: userIdToCheck,
-                status: 'active',
-                endDate: { $gt: new Date() },
-                amountPaid: { $gt: 0 } // Only use subscriptions with actual payment
-            });
+            existingSubscription = await (0, subscriptionAccess_1.findActiveAccessSubscription)(userIdToCheck);
             userHasActiveSubscription = !!existingSubscription;
             // If user has active subscription, count how many QR codes are already verified
             if (existingSubscription) {
@@ -307,12 +293,7 @@ exports.autoVerifyQRCode = (0, express_async_handler_1.default)(async (req, res)
             return;
         }
         // Check if user has active subscription and count verified QR codes
-        const activeSubscription = await Subscription_1.default.findOne({
-            userId,
-            status: 'active',
-            endDate: { $gt: new Date() },
-            amountPaid: { $gt: 0 } // Only use subscriptions with actual payment
-        });
+        const activeSubscription = await (0, subscriptionAccess_1.findActiveAccessSubscription)(userId);
         if (!activeSubscription) {
             res.status(400).json({
                 message: 'No active subscription found. Please subscribe to verify this QR code.',
@@ -510,12 +491,7 @@ exports.verifyQRCodeWithSubscription = (0, express_async_handler_1.default)(asyn
         // CRITICAL: Check if user has ANY existing active subscription BEFORE creating payment intent
         // One subscription covers all tags (up to 5), so we check by userId, not by qrCodeId
         // If they do, auto-verify instead of charging again
-        const existingActiveSubscription = await Subscription_1.default.findOne({
-            userId,
-            status: 'active',
-            endDate: { $gt: new Date() },
-            amountPaid: { $gt: 0 } // Only use subscriptions with actual payment (not the £0 ones)
-        });
+        const existingActiveSubscription = await (0, subscriptionAccess_1.findActiveAccessSubscription)(userId);
         if (existingActiveSubscription) {
             // Count verified QR codes for this user
             const verifiedQRCodesCount = await QRCode_1.default.countDocuments({
@@ -580,7 +556,9 @@ exports.verifyQRCodeWithSubscription = (0, express_async_handler_1.default)(asyn
         let finalCurrency;
         if (amount && currency) {
             // Validate amount is reasonable (prevent manipulation)
-            const minAmount = 0.01;
+            // Paying nothing has its own flow (activate-free), so anything arriving here is a
+            // real contribution. Enforced server-side so it can't be bypassed via the request.
+            const minAmount = (0, subscriptionAccess_1.minimumCustomAmountFor)(currency);
             const maxAmount = 1000;
             if (amount < minAmount || amount > maxAmount) {
                 res.status(400).json({
@@ -804,12 +782,7 @@ exports.confirmSubscriptionPayment = (0, express_async_handler_1.default)(async 
         }
         // CRITICAL: Check if user has ANY existing active subscription BEFORE processing payment
         // If they do, auto-verify instead of charging again
-        const existingActiveSubscription = await Subscription_1.default.findOne({
-            userId,
-            status: 'active',
-            endDate: { $gt: new Date() },
-            amountPaid: { $gt: 0 } // Only use subscriptions with actual payment
-        });
+        const existingActiveSubscription = await (0, subscriptionAccess_1.findActiveAccessSubscription)(userId);
         if (existingActiveSubscription) {
             // Count verified QR codes for this user
             const verifiedQRCodesCount = await QRCode_1.default.countDocuments({
@@ -888,7 +861,9 @@ exports.confirmSubscriptionPayment = (0, express_async_handler_1.default)(async 
         let finalCurrency;
         if (amount && currency) {
             // Validate amount is reasonable
-            const minAmount = 0.01;
+            // Paying nothing has its own flow (activate-free), so anything arriving here is a
+            // real contribution. Enforced server-side so it can't be bypassed via the request.
+            const minAmount = (0, subscriptionAccess_1.minimumCustomAmountFor)(currency);
             const maxAmount = 1000;
             if (amount < minAmount || amount > maxAmount) {
                 res.status(400).json({
@@ -1071,11 +1046,11 @@ exports.getPetProfileByQR = (0, express_async_handler_1.default)(async (req, res
         });
         // If not found by qrCodeId, check by userId (since one subscription covers all tags)
         if (!activeSubscription && qrCode.assignedUserId) {
-            activeSubscription = await Subscription_1.default.findOne({
-                userId: qrCode.assignedUserId,
-                status: 'active',
-                endedDueToPaymentFailure: { $ne: true },
-                amountPaid: { $gt: 0 } // Only use subscriptions with actual payment
+            // This one intentionally does not require an unexpired endDate — it mirrors the
+            // qrCodeId lookup just above it, which doesn't either.
+            activeSubscription = await (0, subscriptionAccess_1.findActiveAccessSubscription)(qrCode.assignedUserId, {
+                requireNotExpired: false,
+                excludeEndedDueToPaymentFailure: true,
             });
         }
         if (!activeSubscription) {
@@ -1125,6 +1100,169 @@ exports.getPetProfileByQR = (0, express_async_handler_1.default)(async (req, res
         console.error('Error getting pet profile:', error);
         res.status(500).json({
             message: 'Failed to get pet profile',
+            error: 'Internal server error'
+        });
+    }
+});
+/**
+ * Activate a tag without paying anything.
+ *
+ * Digital Tails is pay-what-you-can: if someone can't afford the subscription they still
+ * get the full product, no questions asked. This is that path, and it is deliberately a
+ * separate endpoint from verifyQRCodeWithSubscription rather than a "free" branch inside
+ * it — nothing here touches Stripe, so the paid flows can't be affected by it.
+ *
+ * The free subscription is stored with isFree: true and amountPaid: 0. Access checks go
+ * through findActiveAccessSubscription, which honours the flag; revenue reporting filters
+ * on amountPaid > 0, so free subscribers never appear as income.
+ */
+exports.activateQRCodeFree = (0, express_async_handler_1.default)(async (req, res) => {
+    var _a;
+    try {
+        const userId = (_a = req.user) === null || _a === void 0 ? void 0 : _a._id;
+        const { qrCodeId, petId } = req.body;
+        if (!userId) {
+            res.status(401).json({
+                message: 'Authentication required',
+                error: 'User not authenticated'
+            });
+            return;
+        }
+        const qrCode = await QRCode_1.default.findById(qrCodeId);
+        if (!qrCode) {
+            res.status(404).json({
+                message: 'QR code not found',
+                error: 'Invalid QR code ID'
+            });
+            return;
+        }
+        if (qrCode.assignedUserId && qrCode.assignedUserId.toString() !== userId.toString()) {
+            res.status(400).json({
+                message: 'This QR code is already assigned to another user',
+                error: 'QR code already assigned'
+            });
+            return;
+        }
+        // Same cap as every other activation path: one account covers up to 5 tags.
+        const verifiedQRCodesCount = await QRCode_1.default.countDocuments({
+            assignedUserId: userId,
+            status: 'verified',
+            hasVerified: true
+        });
+        if (verifiedQRCodesCount >= 5) {
+            res.status(400).json({
+                message: 'Maximum limit reached. You can only have 5 verified QR codes per subscription.',
+                error: 'QR_CODE_LIMIT_EXCEEDED',
+                verifiedCount: verifiedQRCodesCount,
+                maxAllowed: 5
+            });
+            return;
+        }
+        // Assign the tag to one of the user's pets that doesn't have one yet.
+        if (!qrCode.assignedUserId || qrCode.status === 'unassigned') {
+            let petToAssign = null;
+            if (petId) {
+                const pet = await Pet_1.default.findById(petId);
+                if (pet && pet.userId.toString() === userId.toString()) {
+                    const existingQR = await QRCode_1.default.findOne({ assignedPetId: pet._id, hasVerified: true });
+                    if (!existingQR) {
+                        petToAssign = pet;
+                    }
+                }
+            }
+            if (!petToAssign) {
+                const userPets = await Pet_1.default.find({ userId });
+                for (const pet of userPets) {
+                    const existingQR = await QRCode_1.default.findOne({ assignedPetId: pet._id, hasVerified: true });
+                    if (!existingQR) {
+                        petToAssign = pet;
+                        break;
+                    }
+                }
+            }
+            qrCode.assignedUserId = userId;
+            qrCode.status = 'assigned';
+            qrCode.hasGiven = true;
+            if (petToAssign) {
+                qrCode.assignedPetId = petToAssign._id;
+                qrCode.assignedOrderId = petToAssign.userPetTagOrderId;
+                console.log(`✅ QR code ${qrCode.code} assigned to pet ${petToAssign.petName} (${petToAssign._id}) via free activation`);
+            }
+            else {
+                console.log(`✅ QR code ${qrCode.code} assigned to user ${userId} (no pet link yet) via free activation`);
+            }
+        }
+        // If they already have access — paid or free — don't create a second subscription.
+        // One subscription covers all of the account's tags.
+        let subscription = await (0, subscriptionAccess_1.findActiveAccessSubscription)(userId);
+        let createdFreeSubscription = false;
+        if (!subscription) {
+            const startDate = new Date();
+            // Free access doesn't expire. Matching the 'lifetime' shape keeps it compatible with
+            // every existing endDate check rather than introducing a new type everywhere.
+            const endDate = new Date();
+            endDate.setFullYear(endDate.getFullYear() + 100);
+            subscription = await Subscription_1.default.create({
+                userId,
+                qrCodeId: qrCode._id,
+                type: 'lifetime',
+                status: 'active',
+                startDate,
+                endDate,
+                amountPaid: 0,
+                currency: (req.body.currency || 'gbp').toLowerCase(),
+                autoRenew: false,
+                isFree: true
+            });
+            createdFreeSubscription = true;
+            console.log(`🆓 Free subscription ${subscription._id} created for user ${userId}`);
+        }
+        qrCode.hasVerified = true;
+        qrCode.status = 'verified';
+        await qrCode.save();
+        // Send first scan notification email (non-blocking)
+        try {
+            const user = await User_1.default.findById(userId);
+            const pet = await Pet_1.default.findById(qrCode.assignedPetId);
+            if (user && user.email && pet) {
+                await (0, emailService_1.sendQRCodeFirstScanEmail)(user.email, {
+                    petOwnerName: user.firstName || 'Pet Owner',
+                    petName: pet.petName,
+                    qrCode: qrCode.code,
+                    scanDate: new Date().toLocaleDateString('en-GB'),
+                    scanLocation: 'Unknown Location'
+                });
+            }
+        }
+        catch (emailError) {
+            console.error('Failed to send QR code first scan email:', emailError);
+            // Don't fail the activation if email fails
+        }
+        const verifiedCount = await QRCode_1.default.countDocuments({
+            assignedUserId: userId,
+            status: 'verified',
+            hasVerified: true
+        });
+        res.status(200).json({
+            message: `Tag activated (${verifiedCount}/5 tags active). You have full access — thank you for being part of Digital Tails.`,
+            status: 200,
+            qrCode: {
+                id: qrCode._id,
+                code: qrCode.code,
+                status: qrCode.status,
+                hasVerified: qrCode.hasVerified
+            },
+            subscription,
+            isFree: true,
+            createdFreeSubscription,
+            verifiedQRCodesCount: verifiedCount,
+            maxQRCodes: 5
+        });
+    }
+    catch (error) {
+        console.error('Error activating QR code for free:', error);
+        res.status(500).json({
+            message: 'Failed to activate tag',
             error: 'Internal server error'
         });
     }

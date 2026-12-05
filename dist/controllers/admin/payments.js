@@ -9,6 +9,7 @@ const UserPetTagOrder_1 = __importDefault(require("../../models/UserPetTagOrder"
 const PetTagOrder_1 = __importDefault(require("../../models/PetTagOrder"));
 const Subscription_1 = __importDefault(require("../../models/Subscription"));
 const Payment_1 = __importDefault(require("../../models/Payment"));
+const currency_1 = require("../../utils/currency");
 // Get all payments with search, filtering, and pagination
 exports.getPayments = (0, express_async_handler_1.default)(async (req, res) => {
     try {
@@ -127,7 +128,7 @@ exports.getPayments = (0, express_async_handler_1.default)(async (req, res) => {
         const paginatedPayments = allPayments.slice(skip, skip + limitNum);
         // Transform payments data to match frontend requirements
         const transformedPayments = paginatedPayments.map((payment) => {
-            var _a, _b, _c, _d, _e;
+            var _a, _b, _c, _d, _e, _f;
             // Check if it's a subscription payment history entry
             if (payment.paymentType === 'subscription' && payment.source) {
                 const user = payment.userId;
@@ -144,7 +145,7 @@ exports.getPayments = (0, express_async_handler_1.default)(async (req, res) => {
                         `PAY-${payment._id.toString().slice(-6).toUpperCase()}`,
                     customer: user ? `${user.firstName} ${user.lastName}` : 'Unknown Customer',
                     date: new Date(payment.createdAt).toLocaleDateString('en-GB'),
-                    amount: `€${(payment.amount || 0).toFixed(2)}`,
+                    amount: `${(0, currency_1.currencySymbolForCurrency)(payment.currency)}${(payment.amount || 0).toFixed(2)}`,
                     status: payment.status === 'succeeded' ? 'Paid' : 'Failed',
                     method: 'Card',
                     petName: subscriptionTypeLabels[payment.subscriptionType] ||
@@ -179,7 +180,7 @@ exports.getPayments = (0, express_async_handler_1.default)(async (req, res) => {
                     invoice: payment.paymentIntentId || payment.stripeSubscriptionId || `SUB-${payment._id.toString().slice(-6).toUpperCase()}`,
                     customer: user ? `${user.firstName} ${user.lastName}` : 'Unknown Customer',
                     date: new Date(payment.createdAt).toLocaleDateString('en-GB'),
-                    amount: `€${(payment.amountPaid || 0).toFixed(2)}`,
+                    amount: `${(0, currency_1.currencySymbolForCurrency)(payment.currency)}${(payment.amountPaid || 0).toFixed(2)}`,
                     status: payment.status === 'active' ? 'Paid' :
                         payment.status === 'cancelled' ? 'Refunded' : 'Failed',
                     method: 'Card',
@@ -208,7 +209,7 @@ exports.getPayments = (0, express_async_handler_1.default)(async (req, res) => {
                     invoice: payment.paymentIntentId || `INV-${payment._id.toString().slice(-6).toUpperCase()}`,
                     customer: user ? `${user.firstName} ${user.lastName}` : 'Unknown Customer',
                     date: new Date(payment.createdAt).toLocaleDateString('en-GB'),
-                    amount: `€${(payment.totalCostEuro || 0).toFixed(2)}`,
+                    amount: `${(0, currency_1.currencySymbolForCountry)(payment.country)}${(payment.totalCostEuro || 0).toFixed(2)}`,
                     status: payment.paymentStatus === 'succeeded' ? 'Paid' :
                         payment.paymentStatus === 'pending' ? 'Pending' :
                             payment.paymentStatus === 'failed' ? 'Failed' : 'Refunded',
@@ -236,17 +237,17 @@ exports.getPayments = (0, express_async_handler_1.default)(async (req, res) => {
                     invoice: payment.paymentIntentId || `INV-${payment._id.toString().slice(-6).toUpperCase()}`,
                     customer: payment.name || 'No Name',
                     date: new Date(payment.createdAt).toLocaleDateString('en-GB'),
-                    amount: `€${(payment.totalCostEuro || 0).toFixed(2)}`,
+                    amount: `${(0, currency_1.currencySymbolForCountry)((_a = payment.shippingAddress) === null || _a === void 0 ? void 0 : _a.country)}${(payment.totalCostEuro || 0).toFixed(2)}`,
                     status: 'Paid',
                     method: 'Card',
                     petName: payment.petName || 'Unknown Pet',
                     tagColor: payment.tagColor || 'Unknown',
                     phone: payment.phone || 'No Phone',
-                    street: ((_a = payment.shippingAddress) === null || _a === void 0 ? void 0 : _a.street) || '',
-                    city: ((_b = payment.shippingAddress) === null || _b === void 0 ? void 0 : _b.city) || '',
-                    state: ((_c = payment.shippingAddress) === null || _c === void 0 ? void 0 : _c.state) || '',
-                    zipCode: ((_d = payment.shippingAddress) === null || _d === void 0 ? void 0 : _d.zipCode) || '',
-                    country: ((_e = payment.shippingAddress) === null || _e === void 0 ? void 0 : _e.country) || '',
+                    street: ((_b = payment.shippingAddress) === null || _b === void 0 ? void 0 : _b.street) || '',
+                    city: ((_c = payment.shippingAddress) === null || _c === void 0 ? void 0 : _c.city) || '',
+                    state: ((_d = payment.shippingAddress) === null || _d === void 0 ? void 0 : _d.state) || '',
+                    zipCode: ((_e = payment.shippingAddress) === null || _e === void 0 ? void 0 : _e.zipCode) || '',
+                    country: ((_f = payment.shippingAddress) === null || _f === void 0 ? void 0 : _f.country) || '',
                     quantity: payment.quantity || 1,
                     paymentStatus: 'pending', // PetTagOrder doesn't have paymentStatus
                     isDiscount: Boolean(payment.isDiscount),
@@ -280,7 +281,7 @@ exports.getPayments = (0, express_async_handler_1.default)(async (req, res) => {
 });
 // Get single payment by ID
 exports.getPaymentById = (0, express_async_handler_1.default)(async (req, res) => {
-    var _a, _b, _c, _d, _e;
+    var _a, _b, _c, _d, _e, _f;
     try {
         const { paymentId } = req.params;
         // Search in all three models
@@ -322,7 +323,7 @@ exports.getPaymentById = (0, express_async_handler_1.default)(async (req, res) =
                 invoice: subscriptionPayment.paymentIntentId || subscriptionPayment.stripeSubscriptionId || `SUB-${subscriptionPayment._id.toString().slice(-6).toUpperCase()}`,
                 customer: user ? `${user.firstName} ${user.lastName}` : 'Unknown Customer',
                 date: new Date(subscriptionPayment.createdAt).toLocaleDateString('en-GB'),
-                amount: `€${(subscriptionPayment.amountPaid || 0).toFixed(2)}`,
+                amount: `${(0, currency_1.currencySymbolForCurrency)(subscriptionPayment.currency)}${(subscriptionPayment.amountPaid || 0).toFixed(2)}`,
                 status: subscriptionPayment.status === 'active' ? 'Paid' :
                     subscriptionPayment.status === 'cancelled' ? 'Refunded' : 'Failed',
                 method: 'Card',
@@ -351,7 +352,7 @@ exports.getPaymentById = (0, express_async_handler_1.default)(async (req, res) =
                 invoice: payment.paymentIntentId || `INV-${payment._id.toString().slice(-6).toUpperCase()}`,
                 customer: user ? `${user.firstName} ${user.lastName}` : 'Unknown Customer',
                 date: new Date(payment.createdAt).toLocaleDateString('en-GB'),
-                amount: `€${(payment.totalCostEuro || 0).toFixed(2)}`,
+                amount: `${(0, currency_1.currencySymbolForCountry)(payment.country)}${(payment.totalCostEuro || 0).toFixed(2)}`,
                 status: payment.paymentStatus === 'succeeded' ? 'Paid' :
                     payment.paymentStatus === 'pending' ? 'Pending' :
                         payment.paymentStatus === 'failed' ? 'Failed' : 'Refunded',
@@ -380,17 +381,17 @@ exports.getPaymentById = (0, express_async_handler_1.default)(async (req, res) =
                 invoice: petPayment.paymentIntentId || `INV-${petPayment._id.toString().slice(-6).toUpperCase()}`,
                 customer: petPayment.name || 'No Name',
                 date: new Date(petPayment.createdAt).toLocaleDateString('en-GB'),
-                amount: `€${(petPayment.totalCostEuro || 0).toFixed(2)}`,
+                amount: `${(0, currency_1.currencySymbolForCountry)((_a = petPayment.shippingAddress) === null || _a === void 0 ? void 0 : _a.country)}${(petPayment.totalCostEuro || 0).toFixed(2)}`,
                 status: 'Paid', // PetTagOrder orders are considered paid
                 method: 'Card',
                 petName: petPayment.petName || 'Unknown Pet',
                 tagColor: petPayment.tagColor || 'Unknown',
                 phone: petPayment.phone || 'No Phone',
-                street: ((_a = petPayment.shippingAddress) === null || _a === void 0 ? void 0 : _a.street) || '',
-                city: ((_b = petPayment.shippingAddress) === null || _b === void 0 ? void 0 : _b.city) || '',
-                state: ((_c = petPayment.shippingAddress) === null || _c === void 0 ? void 0 : _c.state) || '',
-                zipCode: ((_d = petPayment.shippingAddress) === null || _d === void 0 ? void 0 : _d.zipCode) || '',
-                country: ((_e = petPayment.shippingAddress) === null || _e === void 0 ? void 0 : _e.country) || '',
+                street: ((_b = petPayment.shippingAddress) === null || _b === void 0 ? void 0 : _b.street) || '',
+                city: ((_c = petPayment.shippingAddress) === null || _c === void 0 ? void 0 : _c.city) || '',
+                state: ((_d = petPayment.shippingAddress) === null || _d === void 0 ? void 0 : _d.state) || '',
+                zipCode: ((_e = petPayment.shippingAddress) === null || _e === void 0 ? void 0 : _e.zipCode) || '',
+                country: ((_f = petPayment.shippingAddress) === null || _f === void 0 ? void 0 : _f.country) || '',
                 quantity: petPayment.quantity || 1,
                 paymentStatus: 'pending', // PetTagOrder doesn't have paymentStatus
                 isDiscount: Boolean(petPayment.isDiscount),

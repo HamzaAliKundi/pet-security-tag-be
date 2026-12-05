@@ -86,6 +86,10 @@ const SubscriptionSchema = new mongoose_1.Schema({
         type: Boolean,
         default: true
     },
+    isFree: {
+        type: Boolean,
+        default: false
+    },
     endedDueToPaymentFailure: {
         type: Boolean,
         default: false

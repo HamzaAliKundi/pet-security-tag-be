@@ -27,6 +27,8 @@ router.post('/auto-verify', auth_1.authMiddleware, qrScanning_1.autoVerifyQRCode
 router.post('/verify-subscription', auth_1.authMiddleware, qrScanning_1.verifyQRCodeWithSubscription);
 // Confirm subscription payment
 router.post('/confirm-subscription', auth_1.authMiddleware, qrScanning_1.confirmSubscriptionPayment);
+// Activate a tag without paying (pay-what-you-can free option)
+router.post('/activate-free', auth_1.authMiddleware, qrScanning_1.activateQRCodeFree);
 // Note: Admin QR code management routes have been moved to /admin/qr-codes/* 
 // in the admin routes file to follow the existing admin pattern
 exports.default = router;

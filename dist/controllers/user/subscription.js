@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.confirmSubscriptionPayment = exports.upgradeSubscription = exports.renewSubscription = exports.getSubscriptionStats = exports.getUserSubscriptions = void 0;
 const express_async_handler_1 = __importDefault(require("express-async-handler"));
 const Subscription_1 = __importDefault(require("../../models/Subscription"));
+const subscriptionAccess_1 = require("../../utils/subscriptionAccess");
 const Payment_1 = __importDefault(require("../../models/Payment"));
 const User_1 = __importDefault(require("../../models/User"));
 const stripeService_1 = require("../../utils/stripeService");
@@ -308,28 +309,36 @@ exports.upgradeSubscription = (0, express_async_handler_1.default)(async (req, r
             });
             return;
         }
-        // Check if it's already the same type
-        if (subscription.type === newType) {
-            res.status(400).json({
-                message: 'Subscription is already of this type',
-                error: 'No upgrade needed'
-            });
-            return;
-        }
-        // Check if trying to downgrade from lifetime
-        if (subscription.type === 'lifetime') {
-            res.status(400).json({
-                message: 'Cannot downgrade from lifetime subscription',
-                error: 'Invalid operation'
-            });
-            return;
+        // A free (pay-what-you-can) subscriber starting to pay is not really an "upgrade"
+        // between paid tiers, so neither check below applies to them. Free rows are stored
+        // as type 'lifetime' purely so existing endDate checks keep working — they are not
+        // a purchased lifetime plan, and the customer must be able to move to any plan.
+        const isFreeSubscription = Boolean(subscription.isFree);
+        if (!isFreeSubscription) {
+            // Check if it's already the same type
+            if (subscription.type === newType) {
+                res.status(400).json({
+                    message: 'Subscription is already of this type',
+                    error: 'No upgrade needed'
+                });
+                return;
+            }
+            // Check if trying to downgrade from lifetime
+            if (subscription.type === 'lifetime') {
+                res.status(400).json({
+                    message: 'Cannot downgrade from lifetime subscription',
+                    error: 'Invalid operation'
+                });
+                return;
+            }
         }
         // Use price from frontend (IP-based) or fallback to default pricing
         let finalAmount;
         let finalCurrency;
         if (amount && currency) {
             // Validate amount is reasonable (prevent manipulation)
-            const minAmount = 0.01;
+            // Same floor as the pay-what-you-can flow: paying nothing is its own path.
+            const minAmount = (0, subscriptionAccess_1.minimumCustomAmountFor)(currency);
             const maxAmount = 1000;
             if (amount < minAmount || amount > maxAmount) {
                 res.status(400).json({
@@ -506,6 +515,12 @@ exports.confirmSubscriptionPayment = (0, express_async_handler_1.default)(async 
         subscription.endDate = endDate;
         subscription.paymentIntentId = paymentIntentId;
         subscription.amountPaid = amountPaid;
+        // Someone who started on the free plan and has now actually paid is no longer a free
+        // subscriber. Clearing this keeps the dashboard from still calling it a Free Plan, and
+        // lets their payment count towards revenue like any other.
+        if (amountPaid > 0) {
+            subscription.isFree = false;
+        }
         subscription.currency = finalCurrency;
         subscription.autoRenew = autoRenewStatus;
         subscription.endedDueToPaymentFailure = false;
